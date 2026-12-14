@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info
+.vscode/
+.agents/
+.codex/
+test/
+simulation_result*/
+example_simu.mp4
+build/
+DataAnalysis/Result/9_SI_front_propagation/plots/cache/
+/agent_working_dir/
+/movies/
+/figures/
