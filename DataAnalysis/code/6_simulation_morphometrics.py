@@ -639,7 +639,7 @@ def plot_special_panel_experiment_plus_one_model(std_real, per_simu_std, sim_key
 def plot_special_panel_experiment_plus_correct_scale_with_markov_on_classI(std_real, per_simu_std):
     """
     - Base traces: Experiment + Correct scale diffusive model (GENNORM_IID_zero_drift)
-    - Extra trace only on class I panels: 2-state Markov model (PALAVALLI_zero_drift)
+    - Extra trace on class I and class IV panels: 2-state Markov model (PALAVALLI_zero_drift)
     """
     row_classes = [c for c in ["class_I", "class_IV"] if c in std_real]
     n_rows = len(row_classes)
@@ -678,16 +678,15 @@ def plot_special_panel_experiment_plus_correct_scale_with_markov_on_classI(std_r
                 ylim_candidates.append(mB - sB)
                 ylim_candidates.append(mB + sB)
 
-            # Overlay Markov only for class I, without affecting y-limits.
-            if class_key == "class_I":
-                extra_series = per_simu_std.get(extra_sim_key, {}).get(class_key, {}).get(
-                    "simu", {}
-                ).get(metric, np.empty((0, max_simu_time)))
-                mE, sE = _mean_std(extra_series)
-                if mE is not None:
-                    x = np.arange(len(mE))
-                    ax.plot(x, mE, c="tab:orange", linestyle="--", label=extra_label)
-                    ax.fill_between(x, mE - sE, mE + sE, color="tab:orange", alpha=0.12)
+            # Overlay Markov on both classes, without affecting y-limits.
+            extra_series = per_simu_std.get(extra_sim_key, {}).get(class_key, {}).get(
+                "simu", {}
+            ).get(metric, np.empty((0, max_simu_time)))
+            mE, sE = _mean_std(extra_series)
+            if mE is not None:
+                x = np.arange(len(mE))
+                ax.plot(x, mE, c="tab:orange", linestyle="--", label=extra_label)
+                ax.fill_between(x, mE - sE, mE + sE, color="tab:orange", alpha=0.12)
 
             ax.set_ylabel(metric_labels[metric])
             ax = useful_plt.format_hr_x_axis(ax, start_hour)
@@ -710,7 +709,7 @@ def plot_special_panel_experiment_plus_correct_scale_with_markov_on_classI(std_r
     for y, c in zip(y_positions, row_classes):
         fig.text(0.005, float(y), row_text.get(c, c), rotation=90, va="center", fontsize=9)
 
-    # Build legend from all axes so class-I-only overlays are included.
+    # Build the legend from all axes so each available trace is included.
     legend_handles = {}
     for ax in np.ravel(axs):
         handles, labels = ax.get_legend_handles_labels()

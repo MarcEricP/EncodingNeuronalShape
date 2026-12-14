@@ -1,0 +1,2 @@
+first_bin,second_bin,test,sidedness,contrast,n_pairs,mean_difference,t_statistic,df,p_value
+16h00–18h30,18h30–21h00,Paired t-test,two-sided,second minus first,7,0.0028428368026346645,0.027800576498674054,6,0.978722814044099

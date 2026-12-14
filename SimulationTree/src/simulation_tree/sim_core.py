@@ -1165,7 +1165,8 @@ def shrink_tip(unit_size, box2elem, elem2box,
                max_length_merge: float = 0.25,
                max_merge_angle_rad: float = math.pi,
                boundary_mode: int = 0, boundary_x0: float = 0.0,
-               boundary_y_min: float = 0.0, boundary_y_max: float = 0.0):
+               boundary_y_min: float = 0.0, boundary_y_max: float = 0.0,
+               retract_to_protected_boundary: bool = False):
     """
     Shrink along the tip's edge(s). When a tip node disappears or the edge is split,
     the compartment that becomes the new tip inherits the same tip_id lineage. After
@@ -1181,7 +1182,25 @@ def shrink_tip(unit_size, box2elem, elem2box,
         if p_idx < 0:
             break
         dist_parent = seg_len(position[current_idx], position[p_idx])
-        if is_protected_scaffold[p_idx]:
+        if retract_to_protected_boundary and is_protected_scaffold[current_idx]:
+            # The current edge belongs to the initial scaffold: do not shorten it.
+            return current_idx, length_left, True
+        if retract_to_protected_boundary and is_protected_scaffold[p_idx]:
+            # The current node is new growth attached to the protected scaffold.
+            # It may shrink normally along its own edge, but it cannot consume
+            # any protected node or protected edge beyond the parent.
+            if length_left >= dist_parent:
+                old_tip_id = tip_id[current_idx]
+                delete_node(unit_size, box2elem, elem2box,
+                            position, width, birth_time, tip_id, is_contact, is_protected_scaffold, parent, children, alive,
+                            alive_nodes, alive_pos,
+                            current_idx)
+                if is_branch_tip(children, p_idx):
+                    tip_id[p_idx] = old_tip_id
+                tip_alive = is_branch_tip(children, p_idx) and alive[p_idx]
+                return p_idx, length_left - dist_parent, tip_alive
+            # A shorter retraction is handled by the ordinary partial-edge path.
+        elif is_protected_scaffold[p_idx]:
             # Do not let retraction consume an edge that would move the tip into protected scaffold.
             min_keep = max(min_dist_nodes, 1e-6)
             if (length_left >= dist_parent) and (dist_parent > min_keep):
@@ -1264,16 +1283,26 @@ def make_new_branch(unit_size, box2elem, elem2box,
                     degree_exempt_collision: int,
                     proba_overlap: float, min_dist_nodes: float = 0.0,
                     boundary_mode: int = 0, boundary_x0: float = 0.0,
-                    boundary_y_min: float = 0.0, boundary_y_max: float = 0.0):
+                    boundary_y_min: float = 0.0, boundary_y_max: float = 0.0,
+                    preserve_protected_scaffold: bool = False):
     """
     Create a side branch with a brand new tip_id lineage = new_tip_id.
     Every compartment spawned by this branch carries that lineage id.
     """
+    split_parent_idx = parent[parent_node_idx]
+    split_protected_edge = (
+        preserve_protected_scaffold
+        and split_parent_idx >= 0
+        and is_protected_scaffold[split_parent_idx]
+        and is_protected_scaffold[parent_node_idx]
+    )
     new_root_idx = split_node(unit_size, box2elem, elem2box,
                               position, width, birth_time, tip_id, is_contact, is_protected_scaffold, parent, children, alive,
                               alive_nodes, alive_pos,
                               center, dist_to_center, angle_bin, max_dist_list, front_only_bins,
                               parent_node_idx, proportion_parent_node_split, min_dist_nodes, False)
+    if split_protected_edge:
+        is_protected_scaffold[new_root_idx] = True
     u = unit_vec(position[parent_node_idx if parent[new_root_idx] == parent_node_idx else parent[new_root_idx]],
                  position[new_root_idx])
     new_side_pos = position[new_root_idx] + (1j * (1.0 if angle_wrt_parent_node >= 0 else -1.0)) * u * width[parent_node_idx]
@@ -1341,6 +1370,7 @@ def step_kernel(
     front_only_bins: int,
     max_r_per_bin,
     max_merge_angle_rad: float,
+    protect_initial_tree: bool = False,
 ):
     """
     Hot loop: iterate over current tips (node indices), grow/shrink using 'step_increments'
@@ -1415,7 +1445,8 @@ def step_kernel(
                                                    alive_nodes, alive_pos,
                                                    center, dist_to_center, angle_bin, max_dist_list, front_only_bins,
                                                    node_idx, -next_increment, min_dist_node, max_length_merge, max_merge_angle_rad,
-                                                   boundary_mode, boundary_x0, boundary_y_min, boundary_y_max)
+                                                   boundary_mode, boundary_x0, boundary_y_min, boundary_y_max,
+                                                   protect_initial_tree)
             if tip_alive and alive[new_idx] and is_branch_tip(children, new_idx):
                 next_tip_list.append(new_idx)
                 next_contact_list.append(False)  # no contact from pure shrink
@@ -1449,7 +1480,8 @@ def step_kernel(
                                                     degree_exempt_collision,
                                                     proba_overlap, min_dist_node,
                                                     boundary_mode, boundary_x0,
-                                                    boundary_y_min, boundary_y_max)
+                                                    boundary_y_min, boundary_y_max,
+                                                    protect_initial_tree)
         if alive[new_tip_idx] and is_branch_tip(children, new_tip_idx):
             next_tip_list.append(new_tip_idx)
             next_contact_list.append(is_cont)

@@ -47,6 +47,9 @@ def get_next_increment(
     pal_kon,#array with the value taken by the parameter for the next horizon steps
     pal_koff,#array with the value taken by the parameter for the next horizon steps
     initialization:bool,#if it is the first time point
+    positive_start_new_branches=False,
+    positive_start_initial_tips=False,
+    positive_start_max_attempts=1000,
 ):
     out_increments = []
     tau_memory = int(round(contact_memory_time[0]))
@@ -68,11 +71,21 @@ def get_next_increment(
 
             elif program_type == PROGRAM_ARFIMA:
                 if len(prog_tip) == 0:
-                    prog_tip = arfima(arfima_d,arfima_kappa_eps,arfima_loc_eps,arfima_scale_eps,horizon,dt,arfima_p_mb,arfima_d_mb)
-                    # if np.any(np.isnan(prog_tip)):
-                    #     print(prog_tip)
-                    #     0
-                    # print(prog_tip[0])
+                    # An exhausted buffer still has a dictionary entry. Condition
+                    # only the first program of a lineage, never its renewals.
+                    require_positive = (tip not in prog_data and not is_contact_tip and
+                                        (positive_start_initial_tips if initialization
+                                         else positive_start_new_branches))
+                    attempts = positive_start_max_attempts if require_positive else 1
+                    for _ in range(attempts):
+                        prog_tip = arfima(arfima_d,arfima_kappa_eps,arfima_loc_eps,arfima_scale_eps,horizon,dt,arfima_p_mb,arfima_d_mb)
+                        if not require_positive or (np.isfinite(prog_tip[0]) and prog_tip[0] > 0):
+                            break
+                    else:
+                        raise RuntimeError(
+                            f"No positive-start ARFIMA program for tip {tip} after {attempts} attempts. "
+                            "Check the innovation parameters or disable positive-start conditioning."
+                        )
         if is_contact_tip:
             contact_retraction = np.random.normal(contact_mean_retraction[0],contact_std_retraction[0])
             post_contact_incr = np.linspace(0,contact_retraction,tau_memory+1)[1:]
@@ -95,7 +108,7 @@ def get_next_increment(
 
 
 def arfima(
-        d : float,
+        d,
         arfima_kappa_eps,#arrayx with the shape (horizon,), the value of the parameter for the next horizon time steps
         arfima_loc_eps,#arrayx with the shape (horizon,), the value of the parameter for the next horizon time steps
         arfima_scale_eps,#arrayx with the shape (horizon,), the value of the parameter for the next horizon time steps
@@ -104,22 +117,21 @@ def arfima(
         arfima_p_mb:float,
         arfima_d_mb:float,
 ):
+    """Generate a program with scalar d or one d per output step.
+
+    For scheduled d, y[t] uses the weights for d[t] on the same causal
+    innovation history. Switching d does not resample innovations or restart
+    burn-in. Separate programs retain the existing independent burn-in.
+    """
+    d_values = np.asarray(d, dtype=float)
+    if d_values.ndim > 1 or (d_values.ndim == 1 and d_values.shape != (horizon,)):
+        raise ValueError("ARFIMA d must be a scalar or an array of length horizon.")
+    if not np.all(np.isfinite(d_values)):
+        raise ValueError("ARFIMA d must be finite.")
     if np.random.random() < arfima_p_mb:
-        d = arfima_d_mb
+        d_values = np.asarray(arfima_d_mb, dtype=float)
     burnin = max(1024, horizon // 2)
     N = horizon + burnin  # simulate longer, then trim
-
-    # w = special.poch(d, np.arange(N)) / special.gamma(np.arange(N) + 1)
-    temp_n = np.arange(N)
-    if abs(d) < 1e-8:
-        w = np.zeros_like(temp_n)
-        w[0] = 1
-    else:
-        # w = np.exp(special.gammaln(d + temp_n) - special.gammaln(d) - special.gammaln(temp_n + 1))
-        w = np.empty(N, dtype=float)
-        w[0] = 1.0
-        for j in range(1, N):
-            w[j] = w[j-1] * (j - 1 + d) / j
 
     eps = np.zeros((N,))
     # print(arfima_kappa_eps[0])
@@ -129,11 +141,20 @@ def arfima(
     L = 1 << ((2*N - 2).bit_length())
 
     E = np.fft.rfft(eps, n=L)
-    W = np.fft.rfft(w,   n=L)
-    y_full = np.fft.irfft(E * W, n=L)[:N]  # keep causal part
-
-    # trim burn-in
-    y = y_full[burnin:]
+    y = np.empty(horizon, dtype=float)
+    for current_d in np.unique(d_values):
+        w = np.zeros(N, dtype=float)
+        w[0] = 1.0
+        if abs(current_d) >= 1e-8:
+            for j in range(1, N):
+                w[j] = w[j-1] * (j - 1 + current_d) / j
+        W = np.fft.rfft(w, n=L)
+        filtered = np.fft.irfft(E * W, n=L)[burnin:N]
+        if d_values.ndim == 0:
+            y[:] = filtered
+        else:
+            mask = d_values == current_d
+            y[mask] = filtered[mask]
 
     return(y)
 

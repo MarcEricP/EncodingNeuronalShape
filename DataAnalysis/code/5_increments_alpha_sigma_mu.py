@@ -53,13 +53,17 @@ MAX_INCR = 3
 
 # MSD/alpha estimation 
 TAU_MIN_FIT = 1
-TAU_MAX_FIT = 60
+TAU_MAX_FIT = 60#60
 TAU_MAX_HARD = 60#200
 MIN_POINTS_FIT = 6
-MIN_LEN_MSD_FIT = 60
+MIN_LEN_MSD_FIT = 30#60
 
 #time in trajectories after 16hAEL + 300min are not used in the analysis 
 ALPHA_MAX_TIME_MIN = 300
+
+# Class I alpha comparison: start, split, end in hours AEL (18.5 = 18h30).
+# Independent of increment binning and the global alpha cutoff above.
+ALPHA_CLASS_I_TIME_EDGES_HOURS = [16.0, 18.5, 21.0]
 
 #minimum total increments per acquisition to compute global drift
 MIN_TOTAL_INCR_FOR_DRIFT = 10
@@ -76,6 +80,14 @@ def hour_label_from_float(h):
         hh += 1
         mm = 0
     return f"{hh:02d}h{mm:02d}"
+
+def print_alpha_measurement(neuron, period, alpha, n_tracks):
+    """Print the inputs and result of one per-neuron alpha estimate."""
+    alpha_text = f"{alpha:.6g}" if np.isfinite(alpha) else "nan"
+    print(
+        f"Alpha measurement: neuron={neuron}, period={period}, "
+        f"alpha={alpha_text}, n_tracks={n_tracks}"
+    )
 
 def format_hours_axis(ax, xvals):
     ax.set_xticks(xvals)
@@ -326,6 +338,199 @@ def gather_trajs_truncated(dataset_cls_acq, alpha_max_time_min=ALPHA_MAX_TIME_MI
             trajs.append(length)
     return trajs
 
+def class_i_alpha_timebin_values(dataset_cls_acq, edges_hours, msd_rows=None, trajectories=None):
+    """Fit each acquisition within two bins; never bridge time gaps or bin edges.
+
+    Times in the dataset are minutes after START_HOUR_AEL. Bins are left
+    inclusive and right exclusive, except that the final endpoint is included.
+    The minimum trajectory length applies after clipping to the bin.
+    If supplied, msd_rows receives the per-acquisition MSD values used to fit alpha.
+    trajectories receives the exact retained arrays, keyed by (acquisition, bin).
+    """
+    edges = np.asarray(edges_hours, float)
+    if edges.shape != (3,) or not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
+        raise ValueError("ALPHA_CLASS_I_TIME_EDGES_HOURS must contain three increasing finite hours.")
+    minutes = (edges - START_HOUR_AEL) * 60.0
+    rows = []
+    for acq, branches in sorted(dataset_cls_acq.items()):
+        for b, (lo, hi) in enumerate(zip(minutes[:-1], minutes[1:])):
+            trajs = []
+            for rec in branches.values():
+                if np.any(rec["is_contact"]):
+                    continue
+                time = np.asarray(rec["time"], float)
+                length = np.asarray(rec["length"], float)
+                mask = np.isfinite(time) & np.isfinite(length) & (time >= lo)
+                mask &= (time <= hi) if b == 1 else (time < hi)
+                time, length = time[mask], length[mask]
+                # MSD uses sample indices as minute lags: keep only contiguous runs.
+                cuts = np.flatnonzero(~np.isclose(np.diff(time), 1.0)) + 1
+                trajs.extend(t for t in np.split(length, cuts) if len(t) >= max(3, MIN_LEN_MSD_FIT))
+            alpha = intercept = r2 = tau_max_fit = np.nan
+            if trajectories is not None:
+                trajectories[(acq, b)] = trajs
+            if trajs:
+                max_len = max(len(t) for t in trajs)
+                tau_max = min(TAU_MAX_HARD, max_len - 1)
+                tau_max_fit = (int(np.clip(max_len // 3, 10, tau_max))
+                               if TAU_MAX_FIT is None else min(int(TAU_MAX_FIT), tau_max))
+                tau, msd = msd_from_trajs(trajs, tau_max)
+                alpha, intercept, r2 = alpha_from_msd(tau, msd, tau_max_fit=tau_max_fit)
+                if msd_rows is not None:
+                    msd_rows.extend(dict(acquisition=acq, time_bin=b,
+                                         start_hour_ael=edges[b], end_hour_ael=edges[b+1],
+                                         lag_min=int(t), msd=float(value))
+                                    for t, value in zip(tau, msd))
+            rows.append(dict(acquisition=acq, time_bin=b, start_hour_ael=edges[b],
+                             end_hour_ael=edges[b + 1], alpha=alpha, intercept=intercept,
+                             r2=r2, tau_max_fit=tau_max_fit, n_trajectories=len(trajs)))
+            period = f"{hour_label_from_float(edges[b])}-{hour_label_from_float(edges[b + 1])} AEL"
+            print_alpha_measurement(acq, period, alpha, len(trajs))
+    return pd.DataFrame(rows, columns=["acquisition", "time_bin", "start_hour_ael",
+                                     "end_hour_ael", "alpha", "intercept", "r2",
+                                     "tau_max_fit", "n_trajectories"])
+
+
+def plot_class_i_msd_timebins(msd_rows, summaries, labels):
+    """Match the global MSD plot: acquisition mean, min–max envelope, mean-MSD fit."""
+    df = pd.DataFrame(msd_rows, columns=["acquisition", "time_bin", "start_hour_ael",
+                                       "end_hour_ael", "lag_min", "msd"])
+    fig, ax = plt.subplots(figsize=basic_figsize)
+    fit_rows = []
+    for b, color in enumerate(["tab:green", "tab:blue"]):
+        values = df.loc[df.time_bin == b]
+        if values.empty:
+            continue
+        grouped = values.groupby("lag_min").msd.agg(["mean", "min", "max", "count"])
+        tau = grouped.index.to_numpy(float)
+        mean = grouped["mean"].to_numpy(float)
+        valid = np.isfinite(mean) & (mean > 0)
+        summary = summaries[b]
+        label = (f"{labels[b]} AEL\n"
+                 f"$\\alpha$={summary['alpha_mean']:.2f}±{summary['alpha_std']:.2f}")
+        ax.loglog(tau[valid], mean[valid], color=color, label=label)
+        ax.fill_between(tau[valid], np.maximum(grouped["min"].to_numpy()[valid], 1e-12),
+                        grouped["max"].to_numpy()[valid], color=color, alpha=0.25)
+        upper = min(float(TAU_MAX_FIT), tau[-1]) if TAU_MAX_FIT is not None else tau[-1]
+        alpha, intercept, r2 = alpha_from_msd(tau, mean, tau_max_fit=upper)
+        if np.isfinite(alpha):
+            t_fit = np.geomspace(max(float(TAU_MIN_FIT), tau[0]), upper, 50)
+            ax.loglog(t_fit, np.exp(intercept) * t_fit ** alpha, color=color, ls="--")
+        fit_rows.append(dict(time_bin=b, label=labels[b], alpha_mean_msd_fit=alpha,
+                             intercept=intercept, r2=r2, tau_min_fit=TAU_MIN_FIT,
+                             tau_max_fit=upper, n_acquisitions=values.acquisition.nunique()))
+    ax.set_xlabel("lag $\\tau$ (min)")
+    ax.set_ylabel("MSD$(\\tau)$")
+    ax.set_title("Class I")
+    if fit_rows:
+        ax.legend(frameon=False, fontsize=7)
+    fig.tight_layout()
+    save_all_ext(fig, os.path.join(PLOTS_DIR, "alpha-msd-fit-per-acq_cI_timebins"))
+    plt.close(fig)
+    _write_df_csv(df, os.path.join(RAW_DATA_DIR, "msd_per_acquisition_class_I_timebin.csv"))
+    _write_df_csv(pd.DataFrame(fit_rows), os.path.join(RESULT_DIR, "table_msd_class_I_timebin_fits.csv"))
+
+
+def plot_class_i_trajectories_timebins(trajectories, labels):
+    """Show every retained segment in full, aligned to its initial time and length."""
+    fig, axes = plt.subplots(1, 2, figsize=(2 * basic_figsize[0], basic_figsize[1]),
+                             sharex=True, sharey=True)
+    max_duration = 1
+    for b, (ax, color) in enumerate(zip(axes, ["tab:green", "tab:blue"])):
+        n_trajs = n_acqs = 0
+        for (acq, time_bin), trajs in trajectories.items():
+            if time_bin != b or not trajs:
+                continue
+            n_acqs += 1
+            for length in trajs:
+                ax.plot(np.arange(len(length)), length - length[0],
+                        color=color, alpha=0.2, lw=0.6)
+                max_duration = max(max_duration, len(length) - 1)
+                n_trajs += 1
+        ax.axhline(0, color="k", lw=0.6, ls=":", alpha=0.5)
+        ax.set_title(f"Class I: {labels[b]} AEL", fontsize=8)
+        ax.text(0.03, 0.97, f"{n_trajs} segments\n{n_acqs} acquisitions",
+                transform=ax.transAxes, ha="left", va="top", fontsize=7,
+                bbox=dict(facecolor="white", edgecolor="none", alpha=0.8))
+        ax.set_xlabel("Time since segment start (min)")
+    axes[0].set_ylabel(r"Length change ($\mu$m)")
+    axes[0].set_xlim(0, max_duration)
+    fig.tight_layout()
+    save_all_ext(fig, os.path.join(PLOTS_DIR, "alpha-trajs-used_cI_timebins"))
+    plt.close(fig)
+
+
+def plot_class_i_alpha_timebins(dataset):
+    edges = ALPHA_CLASS_I_TIME_EDGES_HOURS
+    msd_rows = []
+    trajectories = {}
+    df = class_i_alpha_timebin_values(dataset.get("class_I", {}), edges,
+                                    msd_rows=msd_rows, trajectories=trajectories)
+    paired = df.pivot(index="acquisition", columns="time_bin", values="alpha").reindex(columns=[0, 1]).dropna()
+    n_pairs = len(paired)
+    test = stats.ttest_rel(paired[1], paired[0]) if n_pairs >= 2 else None
+    p_pair = float(test.pvalue) if test is not None else np.nan
+    labels = [f"{hour_label_from_float(edges[b])}–{hour_label_from_float(edges[b+1])}"
+              for b in range(2)]
+    summaries = []
+    fig, ax = plt.subplots(figsize=basic_figsize)
+    rng = np.random.default_rng(0)
+    bounds = [1.0]
+    for b in range(2):
+        vals = df.loc[df.time_bin == b, "alpha"].to_numpy(float)
+        vals = vals[np.isfinite(vals)]
+        mean = float(np.mean(vals)) if len(vals) else np.nan
+        std = float(np.std(vals, ddof=1)) if len(vals) > 1 else np.nan
+        p_one = float(stats.ttest_1samp(vals, 1.0).pvalue) if len(vals) > 1 else np.nan
+        summaries.append(dict(time_bin=b, start_hour_ael=edges[b], end_hour_ael=edges[b+1],
+                              n_acquisitions=len(vals), alpha_mean=mean, alpha_std=std,
+                              p_two_sided_ttest_against_1=p_one))
+        if len(vals):
+            ax.scatter(b + rng.uniform(-0.075, 0.075, len(vals)), vals,
+                       color=CLASS_COLOR["class_I"], alpha=0.7)
+            ax.errorbar(b, mean, yerr=std if np.isfinite(std) else None,
+                        fmt="o", capsize=6, color=CLASS_COLOR["class_I"])
+            bounds.extend(vals.tolist())
+            bounds.extend([mean - (std if np.isfinite(std) else 0),
+                           mean + (std if np.isfinite(std) else 0)])
+    y = max(bounds) + 0.08
+    if np.isfinite(p_pair):
+        add_bracket_star_data(ax, 0, 1, y, p_pair)
+        comparison = f"Paired t-test: p={p_pair:.3g}, n={n_pairs} pairs"
+    else:
+        comparison = f"Paired t-test: unavailable (n={n_pairs} pairs)"
+    ax.text(0.5, 1.02, comparison, transform=ax.transAxes, ha="center", va="bottom", fontsize=7)
+    one_sample = [f"Bin {b+1}, α vs 1: p={s['p_two_sided_ttest_against_1']:.3g}"
+                  if np.isfinite(s['p_two_sided_ttest_against_1']) else f"Bin {b+1}, α vs 1: p=NA"
+                  for b, s in enumerate(summaries)]
+    ax.text(0.98, 0.02, "\n".join(one_sample), transform=ax.transAxes,
+            ha="right", va="bottom", fontsize=7,
+            bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="0.5", alpha=0.8))
+    ax.set_xticks([0, 1], [f"{label}\n(n={s['n_acquisitions']})" for label, s in zip(labels, summaries)])
+    ax.set_xlabel("Time (h) AEL")
+    ax.set_ylabel(r"Anomalous diffusion exponent $\alpha$")
+    ax.axhline(1.0, lw=1, ls=":", color="k", alpha=0.6)
+    ax.set_xlim(-0.4, 1.4)
+    ax.set_ylim(min(bounds) - 0.25, y + 0.15)
+    fig.tight_layout()
+    save_all_ext(fig, os.path.join(PLOTS_DIR, "alpha-per-acq-mean-std_cI_timebins"))
+    plt.close(fig)
+    _write_df_csv(df, os.path.join(RAW_DATA_DIR, "alpha_per_acquisition_class_I_timebin.csv"))
+    comparison_df = pd.DataFrame([dict(
+        first_bin=labels[0], second_bin=labels[1], test="Paired t-test", sidedness="two-sided",
+        contrast="second minus first", n_pairs=n_pairs,
+        mean_difference=float((paired[1] - paired[0]).mean()) if n_pairs else np.nan,
+        t_statistic=float(test.statistic) if test is not None else np.nan,
+        df=n_pairs - 1 if n_pairs >= 2 else np.nan, p_value=p_pair)])
+    for name, table in [("table_alpha_class_I_timebin_summary", pd.DataFrame(summaries)),
+                        ("table_alpha_class_I_timebin_comparison", comparison_df)]:
+        _write_df_csv(table, os.path.join(RESULT_DIR, name + ".csv"))
+        _write_df_markdown(table.round(6), os.path.join(RESULT_DIR, name + ".md"))
+    print(comparison)
+    plot_class_i_msd_timebins(msd_rows, summaries, labels)
+    plot_class_i_trajectories_timebins(trajectories, labels)
+
+
 def main():
 
     # Load + filter tracks
@@ -340,6 +545,10 @@ def main():
 
     dataset_raw = load_tracks.load_dataset_from_pickle(dataset_source_path)
     dataset = load_tracks.filter_tracks(dataset_raw, MAX_INCR, MIN_LEN, None)
+
+    plot_class_i_alpha_timebins(dataset)
+    if "--alpha-class-i-time-bins-only" in sys.argv:
+        return
 
     if os.path.exists(DATASET_PATH):
         try:
@@ -587,15 +796,21 @@ def main():
             trajs = gather_trajs_truncated(dataset[cls][acq], alpha_max_time_min=ALPHA_MAX_TIME_MIN)
             if MIN_LEN_MSD_FIT > 0:
                 trajs = [t for t in trajs if len(t) >= MIN_LEN_MSD_FIT]
+            alpha_period = (
+                f"{hour_label_from_float(START_HOUR_AEL)}-"
+                f"{hour_label_from_float(START_HOUR_AEL + ALPHA_MAX_TIME_MIN / 60.0)} AEL"
+            )
             if len(trajs) == 0:
                 alpha_dict[cls][acq] = dict(alpha=np.nan, intercept=np.nan, r2=np.nan, tau_max=np.nan, tau_max_fit=np.nan)
                 alpha_trajs[cls][acq] = []
+                print_alpha_measurement(acq, alpha_period, np.nan, 0)
                 continue
 
             max_len = max(t.size for t in trajs)
             tau_max = min(TAU_MAX_HARD, max_len - 1)
             if tau_max < 2:
                 alpha_dict[cls][acq] = dict(alpha=np.nan, intercept=np.nan, r2=np.nan, tau_max=int(tau_max), tau_max_fit=np.nan)
+                print_alpha_measurement(acq, alpha_period, np.nan, len(trajs))
                 continue
 
             tau, msd = msd_from_trajs(trajs, tau_max=tau_max)
@@ -608,6 +823,7 @@ def main():
             alpha, intercept, r2 = alpha_from_msd(tau, msd, tau_min_fit=TAU_MIN_FIT, tau_max_fit=tau_max_fit, min_points=MIN_POINTS_FIT)
             alpha_dict[cls][acq] = dict(alpha=float(alpha), intercept=float(intercept), r2=float(r2), tau_max=int(tau_max), tau_max_fit=int(tau_max_fit))
             alpha_trajs[cls][acq] = trajs
+            print_alpha_measurement(acq, alpha_period, alpha, len(trajs))
 
     summary_alpha = {}
     for cls in present:

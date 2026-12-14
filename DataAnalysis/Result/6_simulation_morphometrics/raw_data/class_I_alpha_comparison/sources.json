@@ -1,0 +1,134 @@
+{
+  "real_cache": "/home/menir/EncodingNeuronalShape/DataAnalysis/Result/6_simulation_morphometrics/raw_data/save_compute_REAL.json",
+  "fixed_cache": "/home/menir/EncodingNeuronalShape/DataAnalysis/Result/6_simulation_morphometrics/raw_data/ARFIMA_zero_drift/save_compute.json",
+  "scheduled_run": "/home/menir/EncodingNeuronalShape/SimulationTree/simulation_result_alpha_schedule/class_I_alpha_schedule_2c2c1200d336",
+  "real_start_hour_ael": 16.0,
+  "real_frame_interval_min": 1.0,
+  "fixed_start_hour_ael": 16.0,
+  "fixed_frame_interval_min": 1.0,
+  "scheduled_configuration": {
+    "start_hours_ael": [
+      16.0,
+      18.5
+    ],
+    "alpha_values": [
+      0.6,
+      0.3
+    ],
+    "end_hour_ael": 21.0,
+    "schedule_arfima_alpha": [
+      [
+        0.0,
+        150.0
+      ],
+      [
+        0.6,
+        0.3
+      ]
+    ],
+    "max_t": 300.0,
+    "dt": 1.0,
+    "program_horizon": 60,
+    "positive_start_new_branches": true,
+    "positive_start_initial_tips": true,
+    "positive_start_max_attempts": 1000,
+    "base_seed": 1234,
+    "schedules": {
+      "schedule_branching_lambda": [
+        [
+          0,
+          300.0
+        ],
+        [
+          0.036,
+          0.022
+        ]
+      ],
+      "branching_age_dependance": null,
+      "schedule_contact_memory_time": [
+        [
+          0,
+          300.0
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "schedule_contact_mean_retraction": [
+        [
+          0,
+          300.0
+        ],
+        [
+          -1.1,
+          -1.1
+        ]
+      ],
+      "schedule_contact_std_retraction": [
+        [
+          0,
+          300.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "schedule_gennorm_beta": null,
+      "schedule_gennorm_loc": null,
+      "schedule_gennorm_scale": null,
+      "arfima_d": null,
+      "schedule_arfima_kappa": [
+        [
+          0,
+          300.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "schedule_arfima_loc": [
+        [
+          0,
+          300.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "schedule_arfima_scale": [
+        [
+          25,
+          75,
+          125,
+          175,
+          225,
+          275
+        ],
+        [
+          0.5234436662608082,
+          0.49696327953750935,
+          0.49697219946236715,
+          0.4430719505320705,
+          0.4095783684123579,
+          0.3584024188584316
+        ]
+      ],
+      "schedule_palavalli_von": null,
+      "schedule_palavalli_voff": null,
+      "schedule_palavalli_kon": null,
+      "schedule_palavalli_koff": null
+    },
+    "generate_movies": true
+  },
+  "observation_counts": {
+    "experiment": 7,
+    "fixed_alpha": 70,
+    "scheduled_alpha": 14
+  },
+  "std_ddof": 0,
+  "aggregation": "Each acquisition/simulation is one observation; repeats are not averaged first."
+}

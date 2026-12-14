@@ -34,6 +34,20 @@ def interp_none(schedule,time_simu):
         return(np.zeros_like(time_simu))
     else:
         return(np.interp(time_simu,schedule[0],schedule[1]))
+
+
+def alpha_schedule_to_d(schedule, time_simu):
+    """Evaluate left-inclusive alpha steps at global simulation times (minutes)."""
+    times, values = (np.asarray(v, dtype=float) for v in schedule)
+    if (times.ndim != 1 or values.ndim != 1 or len(times) == 0
+            or len(times) != len(values) or not np.all(np.isfinite(times))
+            or not np.all(np.isfinite(values)) or times[0] != 0
+            or np.any(np.diff(times) <= 0)):
+        raise ValueError("Alpha schedule needs equal nonempty lists, increasing finite times starting at 0.")
+    if np.any((values <= 0) | (values >= 2)):
+        raise ValueError("Scheduled alpha must satisfy 0 < alpha < 2 (ARFIMA -0.5 < d < 0.5).")
+    indices = np.searchsorted(times, time_simu, side="right") - 1
+    return (values[np.maximum(indices, 0)] - 1.0) / 2.0
     
 def to_numba_float_list(py_list):
     nb_list = List.empty_list(types.float64)
@@ -128,15 +142,31 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
             boundary_x0=0.0,
             boundary_y_min=0.0,
             boundary_y_max=30.0,
-            compaction_min_interval_steps=100
+            compaction_min_interval_steps=100,
+            schedule_arfima_alpha=None,
+            positive_start_new_branches=False,
+            positive_start_initial_tips=False,
+            positive_start_max_attempts=1000,
+            protect_initial_tree=False,
             ):
     """
     Notes on schedules:
       - Each schedule_... accepts a tuple (list_t, list_values) of equal length.
       - Values are linearly interpolated in time.
+      - Exception: schedule_arfima_alpha=(start_minutes, alpha_values) is
+        piecewise constant, starts at 0, and overrides scalar arfima_d.
+        Scheduled weights share the innovation history within each program;
+        the existing program regeneration/contact behavior is retained.
     Init/boundary:
+      - positive_start_new_branches / positive_start_initial_tips: condition
+        only the first ARFIMA program of the selected tips on a positive first
+        increment. Resample whole programs, at most positive_start_max_attempts
+        times. Buffer renewals are unconditioned; contact retraction overrides.
       - init_mode: "primary" (default) or "vertical_branch".
       - boundary_mode: "off" or "hard".
+      - protect_initial_tree: mark every node present at initialization as a
+        non-retractable scaffold. New growth remains retractable, and side
+        branching may still split and grow from protected initial segments.
     Front-only:
       - front_only: None (off) or float. If set, only tips within the
         band [max_dist - front_only, max_dist] (dist from initial centroid)
@@ -166,6 +196,17 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
     """
     np.random.seed(seed)
 
+    if positive_start_new_branches or positive_start_initial_tips:
+        if program_type != PROGRAM_ARFIMA:
+            raise ValueError("Positive-start conditioning requires PROGRAM_ARFIMA.")
+        if not isinstance(positive_start_max_attempts, (int, np.integer)) or positive_start_max_attempts < 1:
+            raise ValueError("positive_start_max_attempts must be a positive integer.")
+
+    if schedule_arfima_alpha is not None:
+        if program_type != PROGRAM_ARFIMA:
+            raise ValueError("schedule_arfima_alpha requires PROGRAM_ARFIMA.")
+        alpha_schedule_to_d(schedule_arfima_alpha, np.array([0.0]))
+
 
     _params = dict(locals())
     if save_path_parameters is not None:
@@ -191,6 +232,9 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
      alive_nodes, alive_pos,
      tip_list, simulation_time, max_tip_id, root_idx,
      center, dist_to_center, angle_bin, max_dist_list) = res 
+    if protect_initial_tree:
+        for idx in alive_nodes:
+            is_protected_scaffold[idx] = True
     
     # Per-tip-id program buffers
     prog_data = dict([])
@@ -242,6 +286,11 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
     arfima_kappa_of_time = interp_none(schedule_arfima_kappa, time_simu)
     arfima_loc_of_time   = interp_none(schedule_arfima_loc,   time_simu)
     arfima_scale_of_time = interp_none(schedule_arfima_scale, time_simu)
+    arfima_d_of_time = None
+    if schedule_arfima_alpha is not None:
+        # Include entire future programs, including those born near the end.
+        arfima_d_of_time = alpha_schedule_to_d(
+            schedule_arfima_alpha, np.arange(num_iter + program_horizon + 2) * dt)
 
     # PALAVALLI
     palavalli_von_of_time  = interp_none(schedule_palavalli_von,  time_simu)
@@ -319,7 +368,8 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
             gennorm_loc_of_time[i:i+program_horizon] ,#array with the value taken by the parameter for the next horizon steps
             gennorm_scale_of_time[i:i+program_horizon] ,#array with the value taken by the parameter for the next horizon steps
             # ARFIMA params/state
-            arfima_d,
+            (arfima_d if arfima_d_of_time is None else
+             arfima_d_of_time[i:i+program_horizon]),
             arfima_kappa_of_time[i:i+program_horizon],#array with the value taken by the parameter for the next horizon steps
             arfima_scale_of_time[i:i+program_horizon],#array with the value taken by the parameter for the next horizon steps
             arfima_loc_of_time[i:i+program_horizon],
@@ -331,6 +381,9 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
             palavalli_kon_of_time[i:i+program_horizon],#array with the value taken by the parameter for the next horizon steps
             palavalli_koff_of_time[i:i+program_horizon],#array with the value taken by the parameter for the next horizon steps
             i==0,#if it is the first time point initialization
+            positive_start_new_branches=positive_start_new_branches,
+            positive_start_initial_tips=positive_start_initial_tips,
+            positive_start_max_attempts=positive_start_max_attempts,
         )
         temp_profile_time.append(time.time()-t)
         t = time.time()
@@ -395,6 +448,7 @@ def run_sim(max_t=50.0, dt=1, seed=1234,
             front_only_bins_int,
             max_r_per_bin,
             max_merge_angle_rad,
+            protect_initial_tree,
         )
 
         ratio_trigger = (len(alive) > 0) and (len(alive_nodes) / len(alive) < 0.6)
